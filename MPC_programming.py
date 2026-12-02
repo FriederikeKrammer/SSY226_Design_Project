@@ -6,7 +6,6 @@ import plotly.graph_objects as go
 import plotly.io as pio
 import pyomo.environ as pyo
 
-
 # ============================================================
 # 1. LOAD DATA
 # ============================================================

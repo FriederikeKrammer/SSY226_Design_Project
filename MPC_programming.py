@@ -6,29 +6,25 @@ import plotly.graph_objects as go
 import plotly.io as pio
 import pyomo.environ as pyo
 
-# ============================================================
-# 1. LOAD DATA
-# ============================================================
+from EV_availability_SSY226 import generate_ev_mobility
 
+# 1. LOAD DATA
 df = pd.read_csv("data_HL-T-sun_2021-2025.csv")
 df["datetime"] = pd.to_datetime(df["datetime"])
 df = df.sort_values("datetime").reset_index(drop=True)
-
 dt = df["datetime"].diff().dt.total_seconds().median() / 3600
-
 demand = df["cons"].clip(lower=0).to_numpy() * dt
 
 
-# ============================================================
 # 2. SYSTEM PARAMETERS
-# ============================================================
+simulation_steps = min(len(df), 70 * 24)
 
 # PV system
-PV_capacity = 5.0  # kWp
+PV_capacity = 10.0  # kWp
 PV_efficiency = 0.90
 
 # BESS
-BESS_capacity = 10.0  # kWh
+BESS_capacity = 20.0  # kWh
 BESS_power_ch = 5.0  # kW
 BESS_power_dis = 5.0  # kW
 
@@ -37,7 +33,7 @@ BESS_eta_dis = 0.95
 
 BESS_SOC_min = 0.10 * BESS_capacity
 BESS_SOC_max = 0.90 * BESS_capacity
-BESS_SOC_initial = 0.50 * BESS_capacity
+BESS_SOC_initial = 0.90 * BESS_capacity
 
 # EV
 EV_capacity = 60.0  # kWh
@@ -52,7 +48,8 @@ EV_SOC_max = 0.90 * EV_capacity
 EV_SOC_initial = 0.60 * EV_capacity
 
 # EV driving
-EV_daily_driving = 5.0  # kWh per day
+EV_consumption = 5.0 / 31.2  # kWh/km
+EV_seed = 42
 
 # Grid
 Grid_power_max = 15.0  # kW
@@ -69,50 +66,36 @@ w4 = 0.001  # PV export
 # Solver
 solver_name = "appsi_highs"
 
-
-# ============================================================
 # 3. PV GENERATION
-# ============================================================
-
 irradiance = df["sun"].clip(lower=0).to_numpy()
-
 PV_power = PV_capacity * irradiance * PV_efficiency
 PV_power = np.minimum(PV_power, PV_capacity)
-
 PV_energy = PV_power * dt
 
 
-# ============================================================
 # 4. EV AVAILABILITY AND DRIVING PROFILE
-# ============================================================
+n_days = int(np.ceil(simulation_steps / 24))
+availability, departure_h, arrival_h, session_km, hourly_km = generate_ev_mobility(
+    n_days=n_days,
+    seed=EV_seed,
+    km_mu=31.2,
+    km_sigma=10.0,
+    use_truncation=False,
+    use_km_truncation=False,
+)
+# Convert hourly driving distance into hourly driving energy [kWh]
+drive_h = hourly_km * EV_consumption
 
-hours = df["datetime"].dt.hour.to_numpy()
 
-# EV connected at home between 18:00 and 07:00
-EV_available = ((hours >= 18) | (hours < 7)).astype(float)
-
-# Driving consumption at 07:00
-EV_drive = np.where(hours == 7, EV_daily_driving, 0.0)
-
-
-# ============================================================
 # 5. MPC OPTIMIZATION FUNCTION
-# ============================================================
-
-
 def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
-    N = len(demand_h)
-
+    N = min(len(demand_h), len(pv_h), len(availability_h), len(drive_h))
     m = pyo.ConcreteModel()
-
     m.T = pyo.RangeSet(0, N - 1)
     m.S = pyo.RangeSet(0, N)
 
-    # --------------------------------------------------------
     # DECISION VARIABLES
-    # --------------------------------------------------------
-
     # PV energy flows
     m.pv2h = pyo.Var(m.T, domain=pyo.NonNegativeReals)
     m.pv2bess = pyo.Var(m.T, domain=pyo.NonNegativeReals)
@@ -134,19 +117,21 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     m.ev2h = pyo.Var(m.T, domain=pyo.NonNegativeReals)
     m.ev2g = pyo.Var(m.T, domain=pyo.NonNegativeReals)
 
+    # EV mobility parameters for the current MPC horizon
+    m.drive = pyo.Param(m.T, initialize={k: float(drive_h[k]) for k in range(N)})
+    m.availability = pyo.Param(
+        m.T, initialize={k: int(availability_h[k]) for k in range(N)}
+    )
+
     # Total grid exchange
     m.grid_import = pyo.Var(m.T, domain=pyo.NonNegativeReals)
     m.grid_export = pyo.Var(m.T, domain=pyo.NonNegativeReals)
 
     # Stored energy
     m.soc_bess = pyo.Var(m.S, bounds=(BESS_SOC_min, BESS_SOC_max))
-
     m.soc_ev = pyo.Var(m.S, bounds=(EV_SOC_min, EV_SOC_max))
 
-    # --------------------------------------------------------
     # BINARY VARIABLES
-    # --------------------------------------------------------
-
     # BESS operating mode
     m.bess_ch_mode = pyo.Var(m.T, domain=pyo.Binary)
     m.bess_dis_mode = pyo.Var(m.T, domain=pyo.Binary)
@@ -158,18 +143,11 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     # Grid operating mode
     m.grid_mode = pyo.Var(m.T, domain=pyo.Binary)
 
-    # --------------------------------------------------------
     # INITIAL SOC CONDITIONS
-    # --------------------------------------------------------
-
     m.initial_bess = pyo.Constraint(expr=m.soc_bess[0] == soc_bess)
-
     m.initial_ev = pyo.Constraint(expr=m.soc_ev[0] == soc_ev)
 
-    # --------------------------------------------------------
     # PV ENERGY BALANCE
-    # --------------------------------------------------------
-
     def pv_balance(m, k):
         return (
             m.pv2h[k] + m.pv2bess[k] + m.pv2ev[k] + m.pv2g[k] + m.pv_curt[k] == pv_h[k]
@@ -177,19 +155,13 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     m.pv_balance = pyo.Constraint(m.T, rule=pv_balance)
 
-    # --------------------------------------------------------
     # HOUSEHOLD ENERGY BALANCE
-    # --------------------------------------------------------
-
     def house_balance(m, k):
         return m.pv2h[k] + m.bess2h[k] + m.ev2h[k] + m.g2h[k] == demand_h[k]
 
     m.house_balance = pyo.Constraint(m.T, rule=house_balance)
 
-    # --------------------------------------------------------
     # BESS ENERGY DYNAMICS
-    # --------------------------------------------------------
-
     def bess_soc(m, k):
         return (
             m.soc_bess[k + 1]
@@ -221,17 +193,14 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     m.bess_mode_limit = pyo.Constraint(m.T, rule=bess_mode_limit)
 
-    # --------------------------------------------------------
     # EV ENERGY DYNAMICS
-    # --------------------------------------------------------
-
     def ev_soc(m, k):
         return (
             m.soc_ev[k + 1]
             == m.soc_ev[k]
             + EV_eta_ch * (m.pv2ev[k] + m.bess2ev[k] + m.g2ev[k])
             - (m.ev2h[k] + m.ev2g[k]) / EV_eta_dis
-            - drive_h[k]
+            - m.drive[k]
         )
 
     m.ev_soc = pyo.Constraint(m.T, rule=ev_soc)
@@ -239,18 +208,14 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     # EV charging power and availability
     def ev_charge_limit(m, k):
         return (
-            m.pv2ev[k] + m.bess2ev[k] + m.g2ev[k]
-            <= EV_power * dt * availability_h[k] * m.ev_ch_mode[k]
+            m.pv2ev[k] + m.bess2ev[k] + m.g2ev[k] <= m.availability[k] * EV_power * dt
         )
 
     m.ev_charge_limit = pyo.Constraint(m.T, rule=ev_charge_limit)
 
     # EV discharging power and availability
     def ev_discharge_limit(m, k):
-        return (
-            m.ev2h[k] + m.ev2g[k]
-            <= EV_beta * EV_power * dt * availability_h[k] * m.ev_dis_mode[k]
-        )
+        return m.ev2h[k] + m.ev2g[k] <= EV_beta * m.availability[k] * EV_power * dt
 
     m.ev_discharge_limit = pyo.Constraint(m.T, rule=ev_discharge_limit)
 
@@ -260,10 +225,7 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     m.ev_mode_limit = pyo.Constraint(m.T, rule=ev_mode_limit)
 
-    # --------------------------------------------------------
     # GRID ENERGY BALANCE
-    # --------------------------------------------------------
-
     def grid_import_balance(m, k):
         return m.grid_import[k] == m.g2h[k] + m.g2ev[k] + m.g2bess[k]
 
@@ -286,29 +248,18 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     m.grid_export_limit = pyo.Constraint(m.T, rule=grid_export_limit)
 
-    # --------------------------------------------------------
     # TERMINAL SOC CONDITION
-    # --------------------------------------------------------
-
     m.terminal_bess = pyo.Constraint(expr=m.soc_bess[N] >= soc_bess)
 
-    # --------------------------------------------------------
     # OBJECTIVE FUNCTION
-    # --------------------------------------------------------
-
     def objective(m):
-
         total_grid_import = sum(m.grid_import[k] for k in m.T)
-
         total_pv_curtailment = sum(m.pv_curt[k] for k in m.T)
-
         total_bess_throughput = sum(
             m.pv2bess[k] + m.g2bess[k] + m.bess2h[k] + m.bess2ev[k] + m.bess2g[k]
             for k in m.T
         )
-
         total_pv_export = sum(m.pv2g[k] for k in m.T)
-
         return (
             w1 * total_grid_import
             + w2 * total_pv_curtailment
@@ -318,28 +269,19 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     m.objective = pyo.Objective(rule=objective, sense=pyo.minimize)
 
-    # --------------------------------------------------------
     # SOLVE
-    # --------------------------------------------------------
-
     solver = pyo.SolverFactory(solver_name)
-
     if not solver.available(exception_flag=False):
         raise RuntimeError(
             f"Solver '{solver_name}' is not available. Install Pyomo and highspy."
         )
-
     results = solver.solve(m, tee=False)
-
     if results.solver.termination_condition != (pyo.TerminationCondition.optimal):
         raise RuntimeError(
             f"MPC optimization failed: {results.solver.termination_condition}"
         )
 
-    # --------------------------------------------------------
     # RETURN FIRST CONTROL ACTION
-    # --------------------------------------------------------
-
     return {
         "grid_import": pyo.value(m.grid_import[0]),
         "grid_export": pyo.value(m.grid_export[0]),
@@ -361,51 +303,34 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     }
 
 
-# ============================================================
 # 6. MPC SIMULATION
-# ============================================================
-
 soc_bess = BESS_SOC_initial
 soc_ev = EV_SOC_initial
-
-simulation_steps = min(len(df), 7 * 24)
-
 results = []
-
 for k in range(simulation_steps):
     end = min(k + H, len(df))
-
     demand_h = demand[k:end]
     pv_h = PV_energy[k:end]
-    availability_h = EV_available[k:end]
-    drive_h = EV_drive[k:end]
-
-    solution = solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev)
-
+    availability_window = availability[k:end]
+    drive_window = drive_h[k:end]
+    solution = solve_mpc(
+        demand_h, pv_h, availability_window, drive_window, soc_bess, soc_ev
+    )
     # Apply only the first optimized action
     soc_bess = solution["soc_bess"]
     soc_ev = solution["soc_ev"]
-
     results.append(solution)
 
 
-# ============================================================
 # 7. RESULTS
-# ============================================================
-
 res = pd.DataFrame(results)
-
 res["datetime"] = df["datetime"].iloc[:simulation_steps].reset_index(drop=True)
-
-total_demand = (demand[:simulation_steps] + EV_drive[:simulation_steps]).sum()
-
+total_demand = (demand[:simulation_steps] + drive_h[:simulation_steps]).sum()
 total_grid_import = res["grid_import"].sum()
 total_grid_export = res["grid_export"].sum()
-
 energy_autonomy = (
     (1 - total_grid_import / total_demand) * 100 if total_demand > 0 else np.nan
 )
-
 print("--------------------------------")
 print("MPC Simulation Results")
 print("--------------------------------")
@@ -414,27 +339,19 @@ print(f"Grid export: {total_grid_export:.2f} kWh")
 print(f"PV curtailment: {res['pv_curt'].sum():.2f} kWh")
 print(f"PV export: {res['pv2g'].sum():.2f} kWh")
 print(f"Energy autonomy: {energy_autonomy:.2f} %")
-
 print("\nNumber of simulation results:", len(res))
 print("Available columns:")
 print(res.columns.tolist())
 
-
-# ============================================================
 # 8. PLOTS
-# ============================================================
-
 # Plot 1: SOC
 fig1 = go.Figure()
-
 fig1.add_trace(
     go.Scatter(x=res["datetime"], y=res["soc_bess"], name="BESS SOC", mode="lines")
 )
-
 fig1.add_trace(
     go.Scatter(x=res["datetime"], y=res["soc_ev"], name="EV SOC", mode="lines")
 )
-
 fig1.update_layout(
     title="Battery State of Charge",
     xaxis_title="Time",
@@ -444,22 +361,18 @@ fig1.update_layout(
     height=650,
 )
 
-
 # Plot 2: Grid import/export
 fig2 = go.Figure()
-
 fig2.add_trace(
     go.Scatter(
         x=res["datetime"], y=res["grid_import"], name="Grid Import", mode="lines"
     )
 )
-
 fig2.add_trace(
     go.Scatter(
         x=res["datetime"], y=res["grid_export"], name="Grid Export", mode="lines"
     )
 )
-
 fig2.update_layout(
     title="Grid Energy Exchange",
     xaxis_title="Time",
@@ -469,10 +382,8 @@ fig2.update_layout(
     height=650,
 )
 
-
 # Plot 3: Energy flows
 fig3 = go.Figure()
-
 flow_columns = [
     "pv2h",
     "pv2bess",
@@ -488,12 +399,10 @@ flow_columns = [
     "ev2h",
     "ev2g",
 ]
-
 for col in flow_columns:
     fig3.add_trace(
         go.Scatter(x=res["datetime"], y=res[col], name=col.upper(), mode="lines")
     )
-
 fig3.update_layout(
     title="Energy Management and Energy Flows",
     xaxis_title="Time",
@@ -503,17 +412,27 @@ fig3.update_layout(
     height=750,
 )
 
+# Plot 4: EV availability
+fig4 = go.Figure()
+fig4.add_trace(
+    go.Scatter(
+        x=df["datetime"].iloc[:simulation_steps],
+        y=availability[:simulation_steps],
+        mode="lines",
+        name="EV availability",
+    )
+)
+fig4.update_layout(
+    title="EV availability",
+    xaxis_title="Time",
+    yaxis_title="Availability (1 = home, 0 = away)",
+    yaxis={"tickmode": "array", "tickvals": [0, 1]},
+)
 
-# ============================================================
 # 9. SAVE PLOTS
-# ============================================================
-
 os.makedirs("MPC_plots", exist_ok=True)
-
 pio.write_html(fig1, file="MPC_plots/Battery_SOC.html", auto_open=False)
-
 pio.write_html(fig2, file="MPC_plots/Grid_Exchange.html", auto_open=False)
-
 pio.write_html(fig3, file="MPC_plots/Energy_Flows.html", auto_open=False)
-
-print("\nPlots successfully saved in MPC_plots/")
+pio.write_html(fig4, file="MPC_plots/EV_availability.html", auto_open=False)
+print("\nPlots successfully saved in MPC_plots!")

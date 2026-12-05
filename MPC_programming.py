@@ -12,6 +12,20 @@ from EV_availability_SSY226 import generate_ev_mobility
 df = pd.read_csv("data_HL-T-sun_2021-2025.csv")
 df["datetime"] = pd.to_datetime(df["datetime"])
 df = df.sort_values("datetime").reset_index(drop=True)
+
+# Select simulation start date
+start_date = pd.Timestamp("2023-06-01 00:00:00")
+
+# Keep only data from the selected start date onwards
+df = df[df["datetime"] >= start_date].reset_index(drop=True)
+
+# Check that the selected date exists in the dataset
+if df.empty:
+    raise ValueError(f"No data available from {start_date} onwards")
+
+print(f"Simulation starts at: {df['datetime'].iloc[0]}")
+
+# Calculate timestep and demand
 dt = df["datetime"].diff().dt.total_seconds().median() / 3600
 demand = df["cons"].clip(lower=0).to_numpy() * dt
 
@@ -19,7 +33,7 @@ if not np.isclose(dt, 1.0):
     raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 365 * 24)
+simulation_steps = min(len(df), 7 * 24)
 
 # PV system
 PV_capacity = 20.0  # kWp
@@ -407,96 +421,331 @@ print("\nNumber of simulation results:", len(res))
 print("Available columns:")
 print(res.columns.tolist())
 
+
 # 8. PLOTS
-# Plot 1: SOC
+
+
+# Plot 1: SOC with minimum and maximum limits
+
 fig1 = go.Figure()
+
+# BESS SOC
 fig1.add_trace(
-    go.Scatter(x=res["datetime"], y=res["soc_bess"], name="BESS SOC", mode="lines")
+    go.Scatter(
+        x=res["datetime"],
+        y=res["soc_bess"],
+        name="BESS SOC",
+        mode="lines",
+        line={"color": "#1f77b4", "width": 2},
+    )
 )
+
+# BESS minimum SOC
 fig1.add_trace(
-    go.Scatter(x=res["datetime"], y=res["soc_ev"], name="EV SOC", mode="lines")
+    go.Scatter(
+        x=res["datetime"],
+        y=[BESS_SOC_min] * len(res),
+        name="BESS Min SOC",
+        mode="lines",
+        line={"color": "#1f77b4", "width": 1.5, "dash": "dash"},
+    )
 )
+
+# BESS maximum SOC
+fig1.add_trace(
+    go.Scatter(
+        x=res["datetime"],
+        y=[BESS_SOC_max] * len(res),
+        name="BESS Max SOC",
+        mode="lines",
+        line={"color": "#1f77b4", "width": 1.5, "dash": "dash"},
+    )
+)
+
+# EV SOC
+fig1.add_trace(
+    go.Scatter(
+        x=res["datetime"],
+        y=res["soc_ev"],
+        name="EV SOC",
+        mode="lines",
+        line={"color": "#ff7f0e", "width": 2},
+    )
+)
+
+# EV minimum SOC
+fig1.add_trace(
+    go.Scatter(
+        x=res["datetime"],
+        y=[EV_SOC_min] * len(res),
+        name="EV Min SOC",
+        mode="lines",
+        line={"color": "#ff7f0e", "width": 1.5, "dash": "dash"},
+    )
+)
+
+# EV maximum SOC
+fig1.add_trace(
+    go.Scatter(
+        x=res["datetime"],
+        y=[EV_SOC_max] * len(res),
+        name="EV Max SOC",
+        mode="lines",
+        line={"color": "#ff7f0e", "width": 1.5, "dash": "dash"},
+    )
+)
+
 fig1.update_layout(
-    title="Battery State of Charge",
+    title="Battery State of Charge and Operating Limits",
     xaxis_title="Time",
     yaxis_title="Stored Energy [kWh]",
     template="plotly_white",
     hovermode="x unified",
-    height=650,
+    height=600,
+    legend={
+        "orientation": "h",
+        "yanchor": "bottom",
+        "y": 1.02,
+        "xanchor": "center",
+        "x": 0.5,
+    },
 )
+
 
 # Plot 2: Grid import/export
 fig2 = go.Figure()
+
 fig2.add_trace(
     go.Scatter(
         x=res["datetime"], y=res["grid_import"], name="Grid Import", mode="lines"
     )
 )
+
 fig2.add_trace(
     go.Scatter(
         x=res["datetime"], y=res["grid_export"], name="Grid Export", mode="lines"
     )
 )
+
 fig2.update_layout(
-    title="Grid Energy Exchange",
+    title="Grid Import and Export",
     xaxis_title="Time",
     yaxis_title="Energy [kWh]",
     template="plotly_white",
     hovermode="x unified",
-    height=650,
+    height=500,
+    legend={"orientation": "h", "y": 1.08},
 )
 
-# Plot 3: Energy flows
-fig3 = go.Figure()
-flow_columns = [
-    "pv2h",
-    "pv2bess",
-    "pv2ev",
-    "pv2g",
-    "pv_curt",
-    "g2h",
-    "g2ev",
-    "g2bess",
-    "bess2h",
-    "bess2ev",
-    "bess2g",
-    "ev2h",
-    "ev2g",
-]
-for col in flow_columns:
-    fig3.add_trace(
-        go.Scatter(x=res["datetime"], y=res[col], name=col.upper(), mode="lines")
+
+# Plot 3: Energy flows - individual subplots
+
+from plotly.subplots import make_subplots
+
+flow_groups = {
+    "PV Energy Flows": ["pv_production", "pv2h", "pv2bess", "pv2ev", "pv2g", "pv_curt"],
+    "Grid Energy Flows": ["g2h", "g2ev", "g2bess"],
+    "BESS Energy Flows": ["bess2h", "bess2ev", "bess2g"],
+    "EV Energy Flows": ["ev2h", "ev2g"],
+}
+
+# Create subplots
+fig3 = make_subplots(
+    rows=4,
+    cols=1,
+    subplot_titles=list(flow_groups.keys()),
+    shared_xaxes=True,
+    vertical_spacing=0.09,
+)
+
+# PV production
+plot_data = res.copy()
+plot_data["pv_production"] = PV_energy[: len(res)]
+
+# Add energy flow traces
+for row, (group_name, columns) in enumerate(flow_groups.items(), start=1):
+    for col in columns:
+        if col == "pv_production":
+            y_data = plot_data[col]
+            display_name = "PV Production"
+            line_style = {"color": "#2ca02c", "width": 2.5}
+
+        else:
+            y_data = res[col]
+            display_name = col.upper()
+            line_style = {"width": 1.8}
+
+        fig3.add_trace(
+            go.Scatter(
+                x=res["datetime"],
+                y=y_data,
+                name=display_name,
+                mode="lines",
+                line=line_style,
+                showlegend=True,
+                legendgroup=group_name,
+            ),
+            row=row,
+            col=1,
+        )
+
+    # Individual y-axis for each subplot
+    fig3.update_yaxes(title_text="Energy [kWh]", rangemode="tozero", row=row, col=1)
+
+    # Individual legend for each subplot
+    fig3.update_layout(
+        **{
+            f"legend{row if row > 1 else ''}": {
+                "orientation": "h",
+                "yanchor": "bottom",
+                "y": 1.0,
+                "xanchor": "right",
+                "x": 1,
+            }
+        }
     )
+
+# Layout
 fig3.update_layout(
     title="Energy Management and Energy Flows",
-    xaxis_title="Time",
-    yaxis_title="Energy [kWh]",
     template="plotly_white",
     hovermode="x unified",
-    height=750,
+    height=1250,
+    margin={"t": 130, "b": 70},
 )
 
-# Plot 4: EV availability
-fig4 = go.Figure()
+fig3.update_xaxes(title_text="Time", row=4, col=1)
+
+
+# Plot 4: EV availability and driving consumption
+
+fig4 = make_subplots(specs=[[{"secondary_y": True}]])
+
+# EV availability
 fig4.add_trace(
     go.Scatter(
         x=df["datetime"].iloc[:simulation_steps],
         y=availability[:simulation_steps],
+        name="EV Availability",
         mode="lines",
-        name="EV availability",
-    )
-)
-fig4.update_layout(
-    title="EV availability",
-    xaxis_title="Time",
-    yaxis_title="Availability (1 = home, 0 = away)",
-    yaxis={"tickmode": "array", "tickvals": [0, 1]},
+        line={"shape": "hv", "width": 2},
+    ),
+    secondary_y=False,
 )
 
+# EV driving consumption
+fig4.add_trace(
+    go.Bar(
+        x=df["datetime"].iloc[:simulation_steps],
+        y=drive_h[:simulation_steps],
+        name="EV Driving Consumption",
+        opacity=0.55,
+    ),
+    secondary_y=True,
+)
+
+fig4.update_layout(
+    title="EV Availability and Driving Consumption",
+    template="plotly_white",
+    hovermode="x unified",
+    height=550,
+    legend={"orientation": "h", "y": 1.10},
+)
+
+fig4.update_xaxes(title_text="Time")
+
+fig4.update_yaxes(
+    title_text="EV Availability (1 = Home, 0 = Away)",
+    tickmode="array",
+    tickvals=[0, 1],
+    range=[-0.1, 1.1],
+    secondary_y=False,
+)
+
+fig4.update_yaxes(
+    title_text="Driving Consumption [kWh]", rangemode="tozero", secondary_y=True
+)
+
+# Plot 5: consumption and weather data
+fig5 = make_subplots(
+    rows=2,
+    cols=1,
+    shared_xaxes=True,
+    vertical_spacing=0.12,
+    subplot_titles=("House Consumption", "Ambient Temperature and Solar Irradiation"),
+    specs=[[{"secondary_y": False}], [{"secondary_y": True}]],
+)
+
+# Subplot 1: House consumption
+fig5.add_trace(
+    go.Scatter(
+        x=res["datetime"],
+        y=df["cons"].iloc[: len(res)],
+        name="House Consumption",
+        mode="lines",
+        line={"width": 2},
+    ),
+    row=1,
+    col=1,
+)
+fig5.update_yaxes(title_text="Consumption [kW]", row=1, col=1)
+
+
+# Subplot 2: Temperature and solar irradiation
+fig5.add_trace(
+    go.Scatter(
+        x=res["datetime"],
+        y=df["temperature"].iloc[: len(res)],
+        name="Temperature",
+        mode="lines",
+        line={"width": 2},
+    ),
+    row=2,
+    col=1,
+    secondary_y=False,
+)
+fig5.add_trace(
+    go.Scatter(
+        x=res["datetime"],
+        y=df["sun"].iloc[: len(res)],
+        name="Solar Irradiation",
+        mode="lines",
+        line={"width": 2, "dash": "dot"},
+    ),
+    row=2,
+    col=1,
+    secondary_y=True,
+)
+fig5.update_yaxes(title_text="Temperature [°C]", row=2, col=1, secondary_y=False)
+fig5.update_yaxes(
+    title_text="Solar Irradiation [kW/m²]", row=2, col=1, secondary_y=True
+)
+
+fig5.update_xaxes(title_text="Time", row=2, col=1)
+fig5.update_layout(
+    title="House Consumption, Temperature and Solar Irradiation",
+    height=750,
+    hovermode="x unified",
+    template="plotly_white",
+    legend={
+        "orientation": "h",
+        "yanchor": "bottom",
+        "y": 1.02,
+        "xanchor": "center",
+        "x": 0.5,
+    },
+)
+
+# Save as HTML
+
 # 9. SAVE PLOTS
+
 os.makedirs("MPC_plots", exist_ok=True)
+
 pio.write_html(fig1, file="MPC_plots/Battery_SOC.html", auto_open=False)
 pio.write_html(fig2, file="MPC_plots/Grid_Exchange.html", auto_open=False)
 pio.write_html(fig3, file="MPC_plots/Energy_Flows.html", auto_open=False)
 pio.write_html(fig4, file="MPC_plots/EV_availability.html", auto_open=False)
+pio.write_html(fig5, file="MPC_plots/Consumption_and_Weather.html", auto_open=False)
+
 print("\nPlots successfully saved in MPC_plots!")

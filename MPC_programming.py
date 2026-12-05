@@ -15,29 +15,31 @@ df = df.sort_values("datetime").reset_index(drop=True)
 dt = df["datetime"].diff().dt.total_seconds().median() / 3600
 demand = df["cons"].clip(lower=0).to_numpy() * dt
 
+if not np.isclose(dt, 1.0):
+    raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 70 * 24)
+simulation_steps = min(len(df), 365 * 24)
 
 # PV system
-PV_capacity = 10.0  # kWp
+PV_capacity = 20.0  # kWp
 PV_efficiency = 0.90
 
 # BESS
-BESS_capacity = 20.0  # kWh
-BESS_power_ch = 5.0  # kW
-BESS_power_dis = 5.0  # kW
+BESS_capacity = 1000.0  # kWh
+BESS_power_ch = 15.0  # kW
+BESS_power_dis = 15.0  # kW
 
-BESS_eta_ch = 0.95
-BESS_eta_dis = 0.95
+BESS_eta_ch = 0.98
+BESS_eta_dis = 0.98
 
 BESS_SOC_min = 0.10 * BESS_capacity
 BESS_SOC_max = 0.90 * BESS_capacity
 BESS_SOC_initial = 0.90 * BESS_capacity
 
 # EV
-EV_capacity = 60.0  # kWh
-EV_power = 7.4  # kW
+EV_capacity = 1000.0  # kWh
+EV_power = 22.0  # kW
 EV_eta_ch = 0.95
 EV_eta_dis = 0.95
 
@@ -45,14 +47,14 @@ EV_beta = 1.0  # Maximum V2H/V2G discharge factor
 
 EV_SOC_min = 0.10 * EV_capacity
 EV_SOC_max = 0.90 * EV_capacity
-EV_SOC_initial = 0.60 * EV_capacity
+EV_SOC_initial = 0.90 * EV_capacity
 
 # EV driving
 EV_consumption = 5.0 / 31.2  # kWh/km
 EV_seed = 42
 
 # Grid
-Grid_power_max = 15.0  # kW
+Grid_power_max = 50.0  # kW
 
 # MPC
 H = 24  # Prediction horizon [hours]
@@ -61,17 +63,39 @@ H = 24  # Prediction horizon [hours]
 w1 = 1.0  # Grid import
 w2 = 0.1  # PV curtailment
 w3 = 0.01  # BESS throughput
-w4 = 0.001  # PV export
+w4 = 1.001  # Grid export
+w5 = 0.1  # Prioritzing BESS over EV
 
 # Solver
 solver_name = "appsi_highs"
 
+"""
 # 3. PV GENERATION
 irradiance = df["sun"].clip(lower=0).to_numpy()
 PV_power = PV_capacity * irradiance * PV_efficiency
 PV_power = np.minimum(PV_power, PV_capacity)
 PV_energy = PV_power * dt
-
+"""
+# 3. PV GENERATION MODEL NEW
+irradiance = df["sun"].clip(lower=0).to_numpy()
+# Convert irradiance to W/m2 if sun is in kW/m2
+G = irradiance * 1000
+# Ambient temperature [°C]
+T_ambient = df["temperature"].to_numpy()
+# PV parameters
+PV_NOCT = 45.0
+PV_temp_coeff = -0.0041  # 1/°C
+PV_reference_temp = 25.0
+# Estimate PV cell temperature
+T_cell = T_ambient + ((PV_NOCT - 20) / 800) * G
+# Temperature correction
+temp_factor = 1 + PV_temp_coeff * (T_cell - PV_reference_temp)
+# PV generation [kW]
+PV_power = PV_capacity * (G / 1000) * temp_factor * PV_efficiency
+# Limit generation
+PV_power = np.clip(PV_power, 0, PV_capacity)
+# PV energy [kWh]
+PV_energy = PV_power * dt
 
 # 4. EV AVAILABILITY AND DRIVING PROFILE
 n_days = int(np.ceil(simulation_steps / 24))
@@ -208,14 +232,18 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     # EV charging power and availability
     def ev_charge_limit(m, k):
         return (
-            m.pv2ev[k] + m.bess2ev[k] + m.g2ev[k] <= m.availability[k] * EV_power * dt
+            m.pv2ev[k] + m.bess2ev[k] + m.g2ev[k]
+            <= m.availability[k] * EV_power * dt * m.ev_ch_mode[k]
         )
 
     m.ev_charge_limit = pyo.Constraint(m.T, rule=ev_charge_limit)
 
     # EV discharging power and availability
     def ev_discharge_limit(m, k):
-        return m.ev2h[k] + m.ev2g[k] <= EV_beta * m.availability[k] * EV_power * dt
+        return (
+            m.ev2h[k] + m.ev2g[k]
+            <= EV_beta * m.availability[k] * EV_power * dt * m.ev_dis_mode[k]
+        )
 
     m.ev_discharge_limit = pyo.Constraint(m.T, rule=ev_discharge_limit)
 
@@ -249,7 +277,8 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     m.grid_export_limit = pyo.Constraint(m.T, rule=grid_export_limit)
 
     # TERMINAL SOC CONDITION
-    m.terminal_bess = pyo.Constraint(expr=m.soc_bess[N] >= soc_bess)
+    m.terminal_bess = pyo.Constraint(expr=m.soc_bess[N] >= BESS_SOC_min)
+    m.terminal_ev = pyo.Constraint(expr=m.soc_ev[N] >= EV_SOC_min)
 
     # OBJECTIVE FUNCTION
     def objective(m):
@@ -259,12 +288,14 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
             m.pv2bess[k] + m.g2bess[k] + m.bess2h[k] + m.bess2ev[k] + m.bess2g[k]
             for k in m.T
         )
-        total_pv_export = sum(m.pv2g[k] for k in m.T)
+        total_ev_discharge = sum(m.ev2h[k] + m.ev2g[k] for k in m.T)
+        total_grid_export = sum(m.grid_export[k] for k in m.T)
         return (
             w1 * total_grid_import
             + w2 * total_pv_curtailment
             + w3 * total_bess_throughput
-            + w4 * total_pv_export
+            + w4 * total_grid_export
+            + w5 * total_ev_discharge
         )
 
     m.objective = pyo.Objective(rule=objective, sense=pyo.minimize)
@@ -275,11 +306,21 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
         raise RuntimeError(
             f"Solver '{solver_name}' is not available. Install Pyomo and highspy."
         )
-    results = solver.solve(m, tee=False)
-    if results.solver.termination_condition != (pyo.TerminationCondition.optimal):
-        raise RuntimeError(
-            f"MPC optimization failed: {results.solver.termination_condition}"
-        )
+    results = solver.solve(m, tee=False, load_solutions=False)
+    # print("Solver status:", results.solver.status)
+    # print("Termination condition:", results.solver.termination_condition)
+    if results.solver.termination_condition != pyo.TerminationCondition.optimal:
+        print("MPC optimization failed!")
+        print("\n--- MPC DEBUG ---")
+        print("Initial BESS SOC:", soc_bess)
+        print("Initial EV SOC:", soc_ev)
+        print("Demand:", demand_h)
+        print("PV:", pv_h)
+        print("EV availability:", availability_h)
+        print("EV driving:", drive_h)
+        print("-----------------\n")
+        return None
+    m.solutions.load_from(results)
 
     # RETURN FIRST CONTROL ACTION
     return {
@@ -307,15 +348,38 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 soc_bess = BESS_SOC_initial
 soc_ev = EV_SOC_initial
 results = []
+
+
+def get_ev_availability_forecast(k, end, availability):
+    horizon = end - k
+    # Assume EV is unavailable throughout the horizon
+    availability_forecast = np.zeros(horizon)
+    # If EV is currently at home:
+    if availability[k]:
+        # Determine the next departure
+        j = k
+        while j < len(availability) and availability[j]:
+            j += 1
+        # The controller knows the EV is available until its next departure
+        known_home_steps = min(j, end) - k
+        availability_forecast[:known_home_steps] = 1
+    # If EV is away, the entire forecast remains zero. The controller does not know when it will return.
+    return availability_forecast
+
+
 for k in range(simulation_steps):
     end = min(k + H, len(df))
     demand_h = demand[k:end]
     pv_h = PV_energy[k:end]
-    availability_window = availability[k:end]
-    drive_window = drive_h[k:end]
+    availability_window = get_ev_availability_forecast(k, end, availability)
+    drive_window = np.zeros(end - k)
+    drive_window[0] = drive_h[k]
     solution = solve_mpc(
         demand_h, pv_h, availability_window, drive_window, soc_bess, soc_ev
     )
+    if solution is None:
+        print(f"MPC failed at simulation hour {k}")
+        break
     # Apply only the first optimized action
     soc_bess = solution["soc_bess"]
     soc_ev = solution["soc_ev"]

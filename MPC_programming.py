@@ -40,9 +40,9 @@ PV_capacity = 20.0  # kWp
 PV_efficiency = 0.90
 
 # BESS
-BESS_capacity = 1000.0  # kWh
-BESS_power_ch = 15.0  # kW
-BESS_power_dis = 15.0  # kW
+BESS_capacity = 15.0  # kWh
+BESS_power_ch = 5.0  # kW
+BESS_power_dis = 5.0  # kW
 
 BESS_eta_ch = 0.98
 BESS_eta_dis = 0.98
@@ -52,8 +52,8 @@ BESS_SOC_max = 0.90 * BESS_capacity
 BESS_SOC_initial = 0.90 * BESS_capacity
 
 # EV
-EV_capacity = 1000.0  # kWh
-EV_power = 22.0  # kW
+EV_capacity = 60.0  # kWh
+EV_power = 7.4  # kW
 EV_eta_ch = 0.95
 EV_eta_dis = 0.95
 
@@ -68,7 +68,7 @@ EV_consumption = 5.0 / 31.2  # kWh/km
 EV_seed = 42
 
 # Grid
-Grid_power_max = 50.0  # kW
+Grid_power_max = 1000.0  # kW
 
 # MPC
 H = 24  # Prediction horizon [hours]
@@ -77,8 +77,8 @@ H = 24  # Prediction horizon [hours]
 w1 = 1.0  # Grid import
 w2 = 0.1  # PV curtailment
 w3 = 0.01  # BESS throughput
-w4 = 1.001  # Grid export
-w5 = 0.1  # Prioritzing BESS over EV
+w4 = 0.00  # Grid export
+w5 = 0.0  # Prioritzing BESS over EV
 
 # Solver
 solver_name = "appsi_highs"

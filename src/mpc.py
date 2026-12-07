@@ -1,7 +1,7 @@
 """MPC step, plan the next N hours to minimize grid import."""
 
-import numpy as np
 import cvxpy as cp
+import numpy as np
 
 
 def solve_step(pv: np.ndarray, load: np.ndarray, soc_now: float, capacity: float):

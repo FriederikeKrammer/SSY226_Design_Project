@@ -1,0 +1,13 @@
+[project]
+name = "ssy226-mpc"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "highspy>=1.16.1",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "plotly>=7.2.0",
+    "pyomo>=6.11.0",
+    "scipy>=1.18.1",
+]

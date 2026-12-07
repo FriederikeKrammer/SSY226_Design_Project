@@ -1,0 +1,5 @@
+# Reduce cached python stuff
+__pycache__/
+
+# Don't reupload generated plots
+MPC_plots/

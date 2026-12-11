@@ -14,7 +14,7 @@ df["datetime"] = pd.to_datetime(df["datetime"])
 df = df.sort_values("datetime").reset_index(drop=True)
 
 # Select simulation start date
-start_date = pd.Timestamp("2023-12-01 00:00:00")
+start_date = pd.Timestamp("2023-06-01 00:00:00")
 
 # Keep only data from the selected start date onwards
 df = df[df["datetime"] >= start_date].reset_index(drop=True)
@@ -37,10 +37,10 @@ if not np.isclose(dt, 1.0):
 
 # 2. SYSTEM PARAMETERS
 # Sets the maximum number of simulation steps to fixed amount or the length of the dataset, whichever is smaller.
-simulation_steps = min(len(df), 7 * 24)
+simulation_steps = min(len(df), 52 * 7 * 24)
 
 # PV system
-PV_capacity = 20.0  # kWp
+PV_capacity = 10.0  # kWp
 PV_efficiency = 0.90
 
 # BESS
@@ -57,7 +57,7 @@ BESS_SOC_initial = 0.30 * BESS_capacity
 
 # EV
 EV_capacity = 60.0  # kWh
-EV_power = 7.4  # kW
+EV_power = 11  # kW
 EV_eta_ch = 0.98
 EV_eta_dis = 0.98
 

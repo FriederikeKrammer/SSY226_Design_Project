@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -14,7 +15,7 @@ df["datetime"] = pd.to_datetime(df["datetime"])
 df = df.sort_values("datetime").reset_index(drop=True)
 
 # Select simulation start date
-start_date = pd.Timestamp("2023-06-01 00:00:00")
+start_date = pd.Timestamp("2023-01-01 00:00:00")
 
 # Keep only data from the selected start date onwards
 df = df[df["datetime"] >= start_date].reset_index(drop=True)
@@ -33,14 +34,16 @@ if not np.isclose(dt, 1.0):
     raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 7 * 24)
+simulation_steps = min(len(df), 52 * 7 * 24)
+SAVE_OUTPUT = False
+OUTPUT_PATH = "MPC_plots/Scenario1"
 
 # PV system
-PV_capacity = 20.0  # kWp
+PV_capacity = 10.0  # kWp
 PV_efficiency = 0.90
 
 # BESS
-BESS_capacity = 15.0  # kWh
+BESS_capacity = 30.0  # kWh
 BESS_power_ch = 5.0  # kW
 BESS_power_dis = 5.0  # kW
 
@@ -53,43 +56,38 @@ BESS_SOC_initial = 0.90 * BESS_capacity
 
 # EV
 EV_capacity = 60.0  # kWh
-EV_power = 7.4  # kW
+EV_power = 11  # kW
 EV_eta_ch = 0.95
 EV_eta_dis = 0.95
 
-EV_beta = 1.0  # Maximum V2H/V2G discharge factor
+EV_beta = 0.0  # V2H/V2G discharge factor: 0 = unidirectional; 1 = bidirectional
 
 EV_SOC_min = 0.10 * EV_capacity
 EV_SOC_max = 0.90 * EV_capacity
 EV_SOC_initial = 0.90 * EV_capacity
+
+EV_SOC_target = 0.40 * EV_capacity
 
 # EV driving
 EV_consumption = 5.0 / 31.2  # kWh/km
 EV_seed = 42
 
 # Grid
-Grid_power_max = 1000.0  # kW
+Grid_power_max = 15.0  # kW
 
 # MPC
 H = 24  # Prediction horizon [hours]
 
 # Objective weights
 w1 = 1.0  # Grid import
-w2 = 0.1  # PV curtailment
-w3 = 0.01  # BESS throughput
-w4 = 0.00  # Grid export
-w5 = 0.0  # Prioritzing BESS over EV
+w2 = 0.5  # PV curtailment
+w3 = 0.01  # BESS and EV throughput
+w4 = 0.1  # Grid export
+
 
 # Solver
 solver_name = "appsi_highs"
 
-"""
-# 3. PV GENERATION
-irradiance = df["sun"].clip(lower=0).to_numpy()
-PV_power = PV_capacity * irradiance * PV_efficiency
-PV_power = np.minimum(PV_power, PV_capacity)
-PV_energy = PV_power * dt
-"""
 # 3. PV GENERATION MODEL NEW
 irradiance = df["sun"].clip(lower=0).to_numpy()
 # Convert irradiance to W/m2 if sun is in kW/m2
@@ -184,6 +182,13 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     # INITIAL SOC CONDITIONS
     m.initial_bess = pyo.Constraint(expr=m.soc_bess[0] == soc_bess)
     m.initial_ev = pyo.Constraint(expr=m.soc_ev[0] == soc_ev)
+
+    m.ev_departure_soc = pyo.ConstraintList()
+
+    for k in range(1, N):
+        # Detect departure: EV is home in the previous hour but unavailable in the current hour
+        if availability_h[k - 1] == 1 and availability_h[k] == 0:
+            m.ev_departure_soc.add(m.soc_ev[k] >= EV_SOC_target)
 
     # PV ENERGY BALANCE
     def pv_balance(m, k):
@@ -299,17 +304,23 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
         total_grid_import = sum(m.grid_import[k] for k in m.T)
         total_pv_curtailment = sum(m.pv_curt[k] for k in m.T)
         total_bess_throughput = sum(
-            m.pv2bess[k] + m.g2bess[k] + m.bess2h[k] + m.bess2ev[k] + m.bess2g[k]
+            m.pv2bess[k]
+            + m.g2bess[k]
+            + m.bess2h[k]
+            + m.bess2ev[k]
+            + m.bess2g[k]
+            + m.ev2h[k]
+            + m.ev2g[k]
+            + m.pv2g[k]
+            + m.g2ev[k]
             for k in m.T
         )
-        total_ev_discharge = sum(m.ev2h[k] + m.ev2g[k] for k in m.T)
         total_grid_export = sum(m.grid_export[k] for k in m.T)
         return (
             w1 * total_grid_import
             + w2 * total_pv_curtailment
             + w3 * total_bess_throughput
             + w4 * total_grid_export
-            + w5 * total_ev_discharge
         )
 
     m.objective = pyo.Objective(rule=objective, sense=pyo.minimize)
@@ -424,9 +435,7 @@ print(res.columns.tolist())
 
 # 8. PLOTS
 
-
 # Plot 1: SOC with minimum and maximum limits
-
 fig1 = go.Figure()
 
 # BESS SOC
@@ -583,7 +592,7 @@ for row, (group_name, columns) in enumerate(flow_groups.items(), start=1):
                 mode="lines",
                 line=line_style,
                 showlegend=True,
-                legendgroup=group_name,
+                legendgroup=col,
             ),
             row=row,
             col=1,
@@ -612,6 +621,12 @@ fig3.update_layout(
     hovermode="x unified",
     height=1250,
     margin={"t": 130, "b": 70},
+    # Click one legend entry without toggling other traces
+    legend={
+        "groupclick": "toggleitem",
+        "itemclick": "toggle",
+        "itemdoubleclick": "toggleothers",
+    },
 )
 
 fig3.update_xaxes(title_text="Time", row=4, col=1)
@@ -736,16 +751,39 @@ fig5.update_layout(
     },
 )
 
-# Save as HTML
 
-# 9. SAVE PLOTS
+# 9. SAVE OUTPUT
+if SAVE_OUTPUT:
+    os.makedirs(OUTPUT_PATH, exist_ok=True)
+    # Timestamp for identifying simulation results
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # Save plots
+    plots = {
+        "Battery_SOC": fig1,
+        "Grid_Exchange": fig2,
+        "Energy_Flows": fig3,
+        "EV_availability": fig4,
+        "Consumption_and_Weather": fig5,
+    }
+    for plot_name, fig in plots.items():
+        file_path = os.path.join(OUTPUT_PATH, f"{plot_name}_{timestamp}.html")
 
-os.makedirs("MPC_plots", exist_ok=True)
+        pio.write_html(fig, file=file_path, auto_open=False, include_plotlyjs=True)
 
-pio.write_html(fig1, file="MPC_plots/Battery_SOC.html", auto_open=False)
-pio.write_html(fig2, file="MPC_plots/Grid_Exchange.html", auto_open=False)
-pio.write_html(fig3, file="MPC_plots/Energy_Flows.html", auto_open=False)
-pio.write_html(fig4, file="MPC_plots/EV_availability.html", auto_open=False)
-pio.write_html(fig5, file="MPC_plots/Consumption_and_Weather.html", auto_open=False)
+    # Save results DataFrame
+    csv_path = os.path.join(OUTPUT_PATH, f"MPC_results_{timestamp}.csv")
+    res.to_csv(csv_path, index=False)
 
-print("\nPlots successfully saved in MPC_plots!")
+    print("\nOutput successfully saved!")
+    print(f"Output directory: {os.path.abspath(OUTPUT_PATH)}")
+    print(f"Number of plots saved: {len(plots)}")
+    print(f"Results CSV: {csv_path}")
+else:
+    os.makedirs("MPC_plots", exist_ok=True)
+    pio.write_html(fig1, file="MPC_plots/Battery_SOC.html", auto_open=False)
+    pio.write_html(fig2, file="MPC_plots/Grid_Exchange.html", auto_open=False)
+    pio.write_html(fig3, file="MPC_plots/Energy_Flows.html", auto_open=False)
+    pio.write_html(fig4, file="MPC_plots/EV_availability.html", auto_open=False)
+    pio.write_html(fig5, file="MPC_plots/Consumption_and_Weather.html", auto_open=False)
+
+    print("\nPlots successfully saved in MPC_plots!")

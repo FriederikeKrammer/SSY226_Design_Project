@@ -14,8 +14,8 @@ df = pd.read_csv("data_HL-T-sun_2021-2025.csv")
 df["datetime"] = pd.to_datetime(df["datetime"])
 df = df.sort_values("datetime").reset_index(drop=True)
 
-# Select simulation start date
-start_date = pd.Timestamp("2023-01-01 00:00:00")
+# Select simulation start date (WHOLE SIMULATION NEEDS TO BE IN 2025 TO CALCULATE REVENUE AND COST!!!)
+start_date = pd.Timestamp("2025-01-01 00:00:00")
 
 # Keep only data from the selected start date onwards
 df = df[df["datetime"] >= start_date].reset_index(drop=True)
@@ -34,7 +34,7 @@ if not np.isclose(dt, 1.0):
     raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 52 * 7 * 24)
+simulation_steps = min(len(df), 1 * 7 * 24)
 SAVE_OUTPUT = False
 OUTPUT_PATH = "MPC_plots/Scenario1"
 
@@ -420,14 +420,61 @@ total_grid_export = res["grid_export"].sum()
 energy_autonomy = (
     (1 - total_grid_import / total_demand) * 100 if total_demand > 0 else np.nan
 )
-print("--------------------------------")
-print("MPC Simulation Results")
-print("--------------------------------")
-print(f"Grid import: {total_grid_import:.2f} kWh")
-print(f"Grid export: {total_grid_export:.2f} kWh")
-print(f"PV curtailment: {res['pv_curt'].sum():.2f} kWh")
-print(f"PV export: {res['pv2g'].sum():.2f} kWh")
-print(f"Energy autonomy: {energy_autonomy:.2f} %")
+
+# ECONOMIC CALCULATIONS
+# Prepare price data
+df_price = pd.read_csv("Price_2025.csv")
+price_data = df_price[["timedate", "cost"]].copy()
+price_data["timedate"] = pd.to_datetime(price_data["timedate"])
+# Prepare simulation results
+res["datetime"] = pd.to_datetime(res["datetime"])
+# Merge electricity prices with simulation results
+res = res.merge(
+    price_data,
+    left_on="datetime",
+    right_on="timedate",
+    how="left",
+    validate="many_to_one",
+)
+res.drop(columns=["timedate"], inplace=True)
+
+# Check for missing prices
+if res["cost"].isna().any():
+    raise ValueError("Missing electricity prices for some simulation timestamps!")
+# Import costs [SEK]
+res["grid_import_cost"] = res["grid_import"] * res["cost"]
+# Export revenues [SEK]
+res["grid_export_revenue"] = res["grid_export"] * res["cost"]
+# Net electricity costs [SEK]
+res["net_electricity_cost"] = res["grid_import_cost"] - res["grid_export_revenue"]
+# Total economic results
+total_import_cost = res["grid_import_cost"].sum()
+total_export_revenue = res["grid_export_revenue"].sum()
+total_net_cost = res["net_electricity_cost"].sum()
+
+summary = f"""
+--------------------------------
+MPC Simulation Results
+--------------------------------
+
+Grid import: {total_grid_import:.2f} kWh
+Grid export: {total_grid_export:.2f} kWh
+PV curtailment: {res["pv_curt"].sum():.2f} kWh
+PV export: {res["pv2g"].sum():.2f} kWh
+
+Energy autonomy: {energy_autonomy:.2f} %
+
+Total grid import cost: {total_import_cost:,.2f} SEK
+Total grid export revenue: {total_export_revenue:,.2f} SEK
+Net electricity cost: {total_net_cost:,.2f} SEK
+
+Number of simulation results: {len(res)}
+--------------------------------
+"""
+
+# Print summary
+print(summary)
+
 print("\nNumber of simulation results:", len(res))
 print("Available columns:")
 print(res.columns.tolist())
@@ -773,11 +820,15 @@ if SAVE_OUTPUT:
     # Save results DataFrame
     csv_path = os.path.join(OUTPUT_PATH, f"MPC_results_{timestamp}.csv")
     res.to_csv(csv_path, index=False)
+    summary_path = os.path.join(OUTPUT_PATH, "MPC_Simulation_Results.txt")
+    with open(summary_path, "w", encoding="utf-8") as file:
+        file.write(summary)
 
     print("\nOutput successfully saved!")
     print(f"Output directory: {os.path.abspath(OUTPUT_PATH)}")
     print(f"Number of plots saved: {len(plots)}")
     print(f"Results CSV: {csv_path}")
+    print(f"Simulation summary saved to: {summary_path}")
 else:
     os.makedirs("MPC_plots", exist_ok=True)
     pio.write_html(fig1, file="MPC_plots/Battery_SOC.html", auto_open=False)

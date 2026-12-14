@@ -34,9 +34,9 @@ if not np.isclose(dt, 1.0):
     raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 1 * 7 * 24)
+simulation_steps = min(len(df), 52 * 7 * 24)
 SAVE_OUTPUT = False
-OUTPUT_PATH = "MPC_plots/Scenario1"
+OUTPUT_PATH = "MPC_plots"
 
 # PV system
 PV_capacity = 10.0  # kWp
@@ -60,7 +60,7 @@ EV_power = 11  # kW
 EV_eta_ch = 0.95
 EV_eta_dis = 0.95
 
-EV_beta = 0.0  # V2H/V2G discharge factor: 0 = unidirectional; 1 = bidirectional
+EV_beta = 1.0  # V2H/V2G discharge factor: 0 = unidirectional; 1 = bidirectional
 
 EV_SOC_min = 0.10 * EV_capacity
 EV_SOC_max = 0.90 * EV_capacity
@@ -79,11 +79,10 @@ Grid_power_max = 15.0  # kW
 H = 24  # Prediction horizon [hours]
 
 # Objective weights
-w1 = 1.0  # Grid import
-w2 = 0.5  # PV curtailment
+w1 = 100.0  # Grid import
+w2 = 50.0  # PV curtailment
 w3 = 0.01  # BESS and EV throughput
-w4 = 0.1  # Grid export
-
+w4 = 10.0  # Grid export
 
 # Solver
 solver_name = "appsi_highs"
@@ -471,17 +470,13 @@ Net electricity cost: {total_net_cost:,.2f} SEK
 Number of simulation results: {len(res)}
 --------------------------------
 """
-
 # Print summary
 print(summary)
-
-print("\nNumber of simulation results:", len(res))
 print("Available columns:")
 print(res.columns.tolist())
 
 
 # 8. PLOTS
-
 # Plot 1: SOC with minimum and maximum limits
 fig1 = go.Figure()
 

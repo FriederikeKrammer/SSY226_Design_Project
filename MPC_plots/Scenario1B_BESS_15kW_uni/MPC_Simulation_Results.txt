@@ -1,0 +1,18 @@
+
+--------------------------------
+MPC Simulation Results
+--------------------------------
+
+Grid import: 5222.86 kWh
+Grid export: 5214.20 kWh
+PV curtailment: 0.00 kWh
+PV export: 5214.20 kWh
+
+Energy autonomy: 44.01 %
+
+Total grid import cost: 260.31 SEK
+Total grid export revenue: 106.50 SEK
+Net electricity cost: 153.81 SEK
+
+Number of simulation results: 8736
+--------------------------------

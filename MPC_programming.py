@@ -34,7 +34,7 @@ if not np.isclose(dt, 1.0):
     raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 52 * 7 * 24)
+simulation_steps = min(len(df), 4 * 7 * 24)
 SAVE_OUTPUT = False
 OUTPUT_PATH = "MPC_plots"
 
@@ -82,7 +82,7 @@ H = 24  # Prediction horizon [hours]
 w1 = 100.0  # Grid import
 w2 = 50.0  # PV curtailment
 w3 = 0.01  # BESS and EV throughput
-w4 = 10.0  # Grid export
+w4 = 0.0  # Grid export
 
 # Solver
 solver_name = "appsi_highs"
@@ -440,11 +440,11 @@ res.drop(columns=["timedate"], inplace=True)
 # Check for missing prices
 if res["cost"].isna().any():
     raise ValueError("Missing electricity prices for some simulation timestamps!")
-# Import costs [SEK]
+# Import costs [EUR]
 res["grid_import_cost"] = res["grid_import"] * res["cost"]
-# Export revenues [SEK]
+# Export revenues [EUR]
 res["grid_export_revenue"] = res["grid_export"] * res["cost"]
-# Net electricity costs [SEK]
+# Net electricity costs [EUR]
 res["net_electricity_cost"] = res["grid_import_cost"] - res["grid_export_revenue"]
 # Total economic results
 total_import_cost = res["grid_import_cost"].sum()
@@ -463,9 +463,9 @@ PV export: {res["pv2g"].sum():.2f} kWh
 
 Energy autonomy: {energy_autonomy:.2f} %
 
-Total grid import cost: {total_import_cost:,.2f} SEK
-Total grid export revenue: {total_export_revenue:,.2f} SEK
-Net electricity cost: {total_net_cost:,.2f} SEK
+Total grid import cost: {total_import_cost:,.2f} EUR
+Total grid export revenue: {total_export_revenue:,.2f} EUR
+Net electricity cost: {total_net_cost:,.2f} EUR
 
 Number of simulation results: {len(res)}
 --------------------------------

@@ -34,7 +34,7 @@ if not np.isclose(dt, 1.0):
     raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 4*4 * 7 * 24)
+simulation_steps = min(len(df), 4 * 7 * 24)
 SAVE_OUTPUT = False
 OUTPUT_PATH = "MPC_plots"
 
@@ -64,7 +64,7 @@ EV_beta = 0.0  # V2H/V2G discharge factor: 0 = unidirectional; 1 = bidirectional
 
 EV_SOC_min = 0.10 * EV_capacity
 EV_SOC_max = 0.90 * EV_capacity
-EV_SOC_initial = 0.90 * EV_capacity
+EV_SOC_initial = 0.80 * EV_capacity
 
 EV_SOC_target = 0.80 * EV_capacity
 
@@ -80,12 +80,12 @@ H = 24  # Prediction horizon [hours]
 
 # Objective weights
 w1 = 100.0  # Grid import
-w2 = 75.0  # PV curtailment
-w3 = 0.01  # BESS throughput
-w4 = 0.01  # EV throughput
-w5 = 50.0 # Grid export
-w6 = 100.0
-w7 = 100.0
+w2 = 90.0  # PV curtailment
+w3 = 10.0  # BESS throughput
+w4 = 10.0  # EV throughput
+w5 = 80.0  # Grid export
+w6 = 30.0
+w7 = 30.0
 
 # Solver
 solver_name = "appsi_highs"
@@ -127,7 +127,6 @@ drive_h = hourly_km * EV_consumption
 
 # 5. MPC OPTIMIZATION FUNCTION
 def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
-
     N = min(len(demand_h), len(pv_h), len(availability_h), len(drive_h))
     m = pyo.ConcreteModel()
     m.T = pyo.RangeSet(0, N - 1)
@@ -224,10 +223,7 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     # BESS discharging power limit
     def bess_discharge_limit(m, k):
-        return (
-            m.bess2h[k] + m.bess2ev[k]
-            <= BESS_power_dis * dt * m.bess_dis_mode[k]
-        )
+        return m.bess2h[k] + m.bess2ev[k] <= BESS_power_dis * dt * m.bess_dis_mode[k]
 
     m.bess_discharge_limit = pyo.Constraint(m.T, rule=bess_discharge_limit)
 
@@ -297,27 +293,18 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     m.grid_export_limit = pyo.Constraint(m.T, rule=grid_export_limit)
 
     # TERMINAL SOC CONDITION
-    #m.terminal_bess = pyo.Constraint(expr=m.soc_bess[N] >=  0.60 * BESS_capacity)
-    #m.terminal_ev = pyo.Constraint(expr=m.soc_ev[N] >= 0.60 * EV_capacity)
+    # m.terminal_bess = pyo.Constraint(expr=m.soc_bess[N] >=  0.60 * BESS_capacity)
+    # m.terminal_ev = pyo.Constraint(expr=m.soc_ev[N] >= 0.60 * EV_capacity)
 
     # OBJECTIVE FUNCTION
     def objective(m):
         total_grid_import = sum(m.grid_import[k] for k in m.T)
         total_pv_curtailment = sum(m.pv_curt[k] for k in m.T)
         total_bess_throughput = sum(
-            m.pv2bess[k]
-            + m.g2bess[k]
-            + m.bess2h[k]
-            + m.bess2ev[k]
-            for k in m.T
+            m.pv2bess[k] + m.g2bess[k] + m.bess2h[k] + m.bess2ev[k] for k in m.T
         )
         total_ev_throughput = sum(
-            m.pv2ev[k]
-            + m.bess2ev[k]
-            + m.g2ev[k]
-            + m.ev2h[k]
-            + m.ev2g[k]
-            for k in m.T
+            m.pv2ev[k] + m.bess2ev[k] + m.g2ev[k] + m.ev2h[k] + m.ev2g[k] for k in m.T
         )
         total_grid_export = sum(m.grid_export[k] for k in m.T)
         return (
@@ -603,8 +590,8 @@ from plotly.subplots import make_subplots
 flow_groups = {
     "PV Energy Flows": ["pv_production", "pv2h", "pv2bess", "pv2ev", "pv2g", "pv_curt"],
     "Grid Energy Flows": ["g2h", "g2ev", "g2bess"],
-    "BESS Energy Flows": ["bess2h", "bess2ev"],
-    "EV Energy Flows": ["ev2h", "ev2g"],
+    "BESS Energy Flows": ["bess2h", "bess2ev", "g2bess", "pv2bess"],
+    "EV Energy Flows": ["ev2h", "ev2g", "pv2ev", "bess2ev"],
 }
 
 # Create subplots

@@ -60,7 +60,7 @@ EV_power = 11  # kW
 EV_eta_ch = 0.95
 EV_eta_dis = 0.95
 
-EV_beta = 1.0  # V2H/V2G discharge factor: 0 = unidirectional; 1 = bidirectional
+EV_beta = 0.0  # V2H/V2G discharge factor: 0 = unidirectional; 1 = bidirectional
 
 EV_SOC_min = 0.10 * EV_capacity
 EV_SOC_max = 0.90 * EV_capacity
@@ -79,11 +79,13 @@ Grid_power_max = 15.0  # kW
 H = 24  # Prediction horizon [hours]
 
 # Objective weights
-w1 = 10000.0  # Grid import
-w2 = 50.0  # PV curtailment
+w1 = 100.0  # Grid import
+w2 = 75.0  # PV curtailment
 w3 = 0.01  # BESS throughput
 w4 = 0.01  # EV throughput
-w5 = 0.0 # Grid export
+w5 = 50.0 # Grid export
+w6 = 100.0
+w7 = 100.0
 
 # Solver
 solver_name = "appsi_highs"
@@ -295,8 +297,8 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     m.grid_export_limit = pyo.Constraint(m.T, rule=grid_export_limit)
 
     # TERMINAL SOC CONDITION
-    #m.terminal_bess = pyo.Constraint(expr=m.soc_bess[N] >= BESS_SOC_min)
-    #m.terminal_ev = pyo.Constraint(expr=m.soc_ev[N] >= EV_SOC_min)
+    #m.terminal_bess = pyo.Constraint(expr=m.soc_bess[N] >=  0.60 * BESS_capacity)
+    #m.terminal_ev = pyo.Constraint(expr=m.soc_ev[N] >= 0.60 * EV_capacity)
 
     # OBJECTIVE FUNCTION
     def objective(m):
@@ -311,6 +313,7 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
         )
         total_ev_throughput = sum(
             m.pv2ev[k]
+            + m.bess2ev[k]
             + m.g2ev[k]
             + m.ev2h[k]
             + m.ev2g[k]
@@ -323,6 +326,8 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
             + w3 * total_bess_throughput
             + w4 * total_ev_throughput
             + w5 * total_grid_export
+            - w6 * m.soc_bess[N]
+            - w7 * m.soc_ev[N]
         )
 
     m.objective = pyo.Objective(rule=objective, sense=pyo.minimize)

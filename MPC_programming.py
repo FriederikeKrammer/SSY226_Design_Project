@@ -83,7 +83,7 @@ w1 = 100.0  # Grid import
 w2 = 90.0  # PV curtailment
 w3 = 10.0  # BESS throughput
 w4 = 10.0  # EV throughput
-w5 = 80.0  # Grid export
+w5 = 0.0  # Grid export
 w6 = 30.0
 w7 = 30.0
 

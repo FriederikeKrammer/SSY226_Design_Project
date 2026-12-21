@@ -34,18 +34,18 @@ if not np.isclose(dt, 1.0):
     raise ValueError(f"Expected hourly data, but detected dt = {dt} hours")
 
 # 2. SYSTEM PARAMETERS
-simulation_steps = min(len(df), 4 * 7 * 24)
+simulation_steps = min(len(df), 7 * 24)
 SAVE_OUTPUT = False
 OUTPUT_PATH = "MPC_plots"
 
 # PV system
 PV_capacity = 10.0  # kWp
-PV_efficiency = 0.90
+PV_efficiency = 0.96
 
 # BESS
-BESS_capacity = 30.0  # kWh
-BESS_power_ch = 5.0  # kW
-BESS_power_dis = 5.0  # kW
+BESS_capacity = 15.0  # kWh
+BESS_power_ch = 11.0  # kW
+BESS_power_dis = 11.0  # kW
 
 BESS_eta_ch = 0.98
 BESS_eta_dis = 0.98
@@ -79,13 +79,13 @@ Grid_power_max = 15.0  # kW
 H = 24  # Prediction horizon [hours]
 
 # Objective weights
-w1 = 100.0  # Grid import
-w2 = 90.0  # PV curtailment
-w3 = 10.0  # BESS throughput
-w4 = 10.0  # EV throughput
+w1 = 1.0  # Grid import
+w2 = 0.3  # PV curtailment
+w3 = 0.1  # BESS throughput
+w4 = 0.1  # EV throughput
 w5 = 0.0  # Grid export
-w6 = 30.0
-w7 = 30.0
+w6 = 0.3  # Reward for BESS SOC at the end of the horizon
+w7 = 0.0  # Reward for EV SOC at the end of the horizon
 
 # Solver
 solver_name = "appsi_highs"
@@ -155,9 +155,7 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     # EV mobility parameters for the current MPC horizon
     m.drive = pyo.Param(m.T, initialize={k: float(drive_h[k]) for k in range(N)})
-    m.availability = pyo.Param(
-        m.T, initialize={k: int(availability_h[k]) for k in range(N)}
-    )
+    m.availability = pyo.Param(m.T, initialize={k: int(availability_h[k]) for k in range(N)})
 
     # Total grid exchange
     m.grid_import = pyo.Var(m.T, domain=pyo.NonNegativeReals)
@@ -192,9 +190,7 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
 
     # PV ENERGY BALANCE
     def pv_balance(m, k):
-        return (
-            m.pv2h[k] + m.pv2bess[k] + m.pv2ev[k] + m.pv2g[k] + m.pv_curt[k] == pv_h[k]
-        )
+        return m.pv2h[k] + m.pv2bess[k] + m.pv2ev[k] + m.pv2g[k] + m.pv_curt[k] == pv_h[k]
 
     m.pv_balance = pyo.Constraint(m.T, rule=pv_balance)
 
@@ -257,8 +253,7 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     # EV discharging power and availability
     def ev_discharge_limit(m, k):
         return (
-            m.ev2h[k] + m.ev2g[k]
-            <= EV_beta * m.availability[k] * EV_power * dt * m.ev_dis_mode[k]
+            m.ev2h[k] + m.ev2g[k] <= EV_beta * m.availability[k] * EV_power * dt * m.ev_dis_mode[k]
         )
 
     m.ev_discharge_limit = pyo.Constraint(m.T, rule=ev_discharge_limit)
@@ -322,9 +317,7 @@ def solve_mpc(demand_h, pv_h, availability_h, drive_h, soc_bess, soc_ev):
     # SOLVE
     solver = pyo.SolverFactory(solver_name)
     if not solver.available(exception_flag=False):
-        raise RuntimeError(
-            f"Solver '{solver_name}' is not available. Install Pyomo and highspy."
-        )
+        raise RuntimeError(f"Solver '{solver_name}' is not available. Install Pyomo and highspy.")
     results = solver.solve(m, tee=False, load_solutions=False)
     # print("Solver status:", results.solver.status)
     # print("Termination condition:", results.solver.termination_condition)
@@ -392,9 +385,7 @@ for k in range(simulation_steps):
     availability_window = get_ev_availability_forecast(k, end, availability)
     drive_window = np.zeros(end - k)
     drive_window[0] = drive_h[k]
-    solution = solve_mpc(
-        demand_h, pv_h, availability_window, drive_window, soc_bess, soc_ev
-    )
+    solution = solve_mpc(demand_h, pv_h, availability_window, drive_window, soc_bess, soc_ev)
     if solution is None:
         print(f"MPC failed at simulation hour {k}")
         break
@@ -410,9 +401,7 @@ res["datetime"] = df["datetime"].iloc[:simulation_steps].reset_index(drop=True)
 total_demand = (demand[:simulation_steps] + drive_h[:simulation_steps]).sum()
 total_grid_import = res["grid_import"].sum()
 total_grid_export = res["grid_export"].sum()
-energy_autonomy = (
-    (1 - total_grid_import / total_demand) * 100 if total_demand > 0 else np.nan
-)
+energy_autonomy = (1 - total_grid_import / total_demand) * 100 if total_demand > 0 else np.nan
 
 # ECONOMIC CALCULATIONS
 # Prepare price data
@@ -561,15 +550,11 @@ fig1.update_layout(
 fig2 = go.Figure()
 
 fig2.add_trace(
-    go.Scatter(
-        x=res["datetime"], y=res["grid_import"], name="Grid Import", mode="lines"
-    )
+    go.Scatter(x=res["datetime"], y=res["grid_import"], name="Grid Import", mode="lines")
 )
 
 fig2.add_trace(
-    go.Scatter(
-        x=res["datetime"], y=res["grid_export"], name="Grid Export", mode="lines"
-    )
+    go.Scatter(x=res["datetime"], y=res["grid_export"], name="Grid Export", mode="lines")
 )
 
 fig2.update_layout(
@@ -713,9 +698,7 @@ fig4.update_yaxes(
     secondary_y=False,
 )
 
-fig4.update_yaxes(
-    title_text="Driving Consumption [kWh]", rangemode="tozero", secondary_y=True
-)
+fig4.update_yaxes(title_text="Driving Consumption [kWh]", rangemode="tozero", secondary_y=True)
 
 # Plot 5: consumption and weather data
 fig5 = make_subplots(
@@ -768,9 +751,7 @@ fig5.add_trace(
     secondary_y=True,
 )
 fig5.update_yaxes(title_text="Temperature [°C]", row=2, col=1, secondary_y=False)
-fig5.update_yaxes(
-    title_text="Solar Irradiation [kW/m²]", row=2, col=1, secondary_y=True
-)
+fig5.update_yaxes(title_text="Solar Irradiation [kW/m²]", row=2, col=1, secondary_y=True)
 
 fig5.update_xaxes(title_text="Time", row=2, col=1)
 fig5.update_layout(
